@@ -1,4 +1,6 @@
 use anyhow::Context;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AskForApproval;
@@ -18,8 +20,10 @@ use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use image::GenericImageView;
 use image::ImageBuffer;
 use image::Rgba;
+use image::load_from_memory;
 use pretty_assertions::assert_eq;
 use std::path::Path;
 use std::time::Duration;
@@ -56,6 +60,39 @@ fn extract_image_url(item: &ResponseItem) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+fn extract_input_image_url(body: &serde_json::Value) -> Option<String> {
+    let image_message = body
+        .get("input")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.get("type").and_then(serde_json::Value::as_str) == Some("message")
+                    && item
+                        .get("content")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|content| {
+                            content.iter().any(|span| {
+                                span.get("type").and_then(serde_json::Value::as_str)
+                                    == Some("input_image")
+                            })
+                        })
+                        .unwrap_or(false)
+            })
+        })?;
+
+    image_message
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|content| {
+            content.iter().find_map(|span| {
+                (span.get("type").and_then(serde_json::Value::as_str) == Some("input_image"))
+                    .then(|| span.get("image_url").and_then(serde_json::Value::as_str))
+                    .flatten()
+                    .map(str::to_string)
+            })
+        })
 }
 
 async fn read_rollout_text(path: &Path) -> anyhow::Result<String> {
@@ -245,6 +282,72 @@ async fn drag_drop_image_persists_rollout_request_shape() -> anyhow::Result<()> 
     };
 
     assert_eq!(actual, expected);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gpt_5_4_local_images_keep_resolution_within_large_resize_bounds() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let TestCodex {
+        codex,
+        cwd,
+        session_configured,
+        ..
+    } = test_codex().with_model("gpt-5.4").build(&server).await?;
+
+    let rel_path = "images/gpt-5-4-large.png";
+    let abs_path = cwd.path().join(rel_path);
+    if let Some(parent) = abs_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let original_width = 4096;
+    let original_height = 2048;
+    let image = ImageBuffer::from_pixel(original_width, original_height, Rgba([20u8, 40, 60, 255]));
+    image.save(&abs_path)?;
+
+    let response = sse(vec![
+        ev_response_created("resp-1"),
+        ev_assistant_message("msg-1", "done"),
+        ev_completed("resp-1"),
+    ]);
+    let mock = responses::mount_sse_once(&server, response).await;
+
+    let session_model = session_configured.model.clone();
+
+    codex
+        .submit(Op::UserTurn {
+            items: vec![UserInput::LocalImage { path: abs_path }],
+            final_output_json_schema: None,
+            cwd: cwd.path().to_path_buf(),
+            approval_policy: AskForApproval::Never,
+            sandbox_policy: SandboxPolicy::DangerFullAccess,
+            model: session_model,
+            effort: None,
+            summary: None,
+            service_tier: None,
+            collaboration_mode: None,
+            personality: None,
+        })
+        .await?;
+
+    wait_for_event(&codex, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+
+    let body = mock.single_request().body_json();
+    let image_url = extract_input_image_url(&body).expect("expected image in request");
+    let (_, encoded) = image_url
+        .split_once(',')
+        .expect("image url contains data prefix");
+    let decoded = BASE64_STANDARD
+        .decode(encoded)
+        .expect("image data decodes from base64 for request");
+    let preserved = load_from_memory(&decoded).expect("load preserved image");
+    let (width, height) = preserved.dimensions();
+    assert_eq!(width, original_width);
+    assert_eq!(height, original_height);
 
     Ok(())
 }

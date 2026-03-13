@@ -346,6 +346,8 @@ fn test_remote_model(slug: &str, priority: i32) -> ModelInfo {
         truncation_policy: TruncationPolicyConfig::bytes(10_000),
         supports_parallel_tool_calls: false,
         supports_image_detail_original: false,
+        max_prompt_image_width: 2048,
+        max_prompt_image_height: 768,
         context_window: Some(272_000),
         auto_compact_token_limit: None,
         effective_context_window_percent: 95,

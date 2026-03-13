@@ -995,6 +995,18 @@ pub enum ReasoningItemContent {
 
 impl From<Vec<UserInput>> for ResponseInputItem {
     fn from(items: Vec<UserInput>) -> Self {
+        Self::from_user_input(
+            items,
+            PromptImageMode::ResizeToFit {
+                max_width: codex_utils_image::MAX_WIDTH,
+                max_height: codex_utils_image::MAX_HEIGHT,
+            },
+        )
+    }
+}
+
+impl ResponseInputItem {
+    pub fn from_user_input(items: Vec<UserInput>, prompt_image_mode: PromptImageMode) -> Self {
         let mut image_index = 0;
         Self::Message {
             role: "user".to_string(),
@@ -1019,7 +1031,7 @@ impl From<Vec<UserInput>> for ResponseInputItem {
                         local_image_content_items_with_label_number(
                             &path,
                             Some(image_index),
-                            PromptImageMode::ResizeToFit,
+                            prompt_image_mode,
                         )
                     }
                     UserInput::Skill { .. } | UserInput::Mention { .. } => Vec::new(), // Tool bodies are injected later in core

@@ -40,7 +40,7 @@ impl EncodedImage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PromptImageMode {
-    ResizeToFit,
+    ResizeToFit { max_width: u32, max_height: u32 },
     Original,
 }
 
@@ -54,7 +54,13 @@ static IMAGE_CACHE: LazyLock<BlockingLruCache<ImageCacheKey, EncodedImage>> =
     LazyLock::new(|| BlockingLruCache::new(NonZeroUsize::new(32).unwrap_or(NonZeroUsize::MIN)));
 
 pub fn load_and_resize_to_fit(path: &Path) -> Result<EncodedImage, ImageProcessingError> {
-    load_for_prompt(path, PromptImageMode::ResizeToFit)
+    load_for_prompt(
+        path,
+        PromptImageMode::ResizeToFit {
+            max_width: MAX_WIDTH,
+            max_height: MAX_HEIGHT,
+        },
+    )
 }
 
 pub fn load_for_prompt(
@@ -88,8 +94,16 @@ pub fn load_for_prompt(
 
         let (width, height) = dynamic.dimensions();
 
-        let encoded =
-            if mode == PromptImageMode::Original || (width <= MAX_WIDTH && height <= MAX_HEIGHT) {
+        let resize_bounds = match mode {
+            PromptImageMode::ResizeToFit {
+                max_width,
+                max_height,
+            } => Some((max_width, max_height)),
+            PromptImageMode::Original => None,
+        };
+
+        let encoded = if let Some((max_width, max_height)) = resize_bounds {
+            if width <= max_width && height <= max_height {
                 if let Some(format) = format.filter(|format| can_preserve_source_bytes(*format)) {
                     let mime = format_to_mime(format);
                     EncodedImage {
@@ -109,7 +123,7 @@ pub fn load_for_prompt(
                     }
                 }
             } else {
-                let resized = dynamic.resize(MAX_WIDTH, MAX_HEIGHT, FilterType::Triangle);
+                let resized = dynamic.resize(max_width, max_height, FilterType::Triangle);
                 let target_format = format
                     .filter(|format| can_preserve_source_bytes(*format))
                     .unwrap_or(ImageFormat::Png);
@@ -121,7 +135,25 @@ pub fn load_for_prompt(
                     width: resized.width(),
                     height: resized.height(),
                 }
-            };
+            }
+        } else if let Some(format) = format.filter(|format| can_preserve_source_bytes(*format)) {
+            let mime = format_to_mime(format);
+            EncodedImage {
+                bytes: file_bytes,
+                mime,
+                width,
+                height,
+            }
+        } else {
+            let (bytes, output_format) = encode_image(&dynamic, ImageFormat::Png)?;
+            let mime = format_to_mime(output_format);
+            EncodedImage {
+                bytes,
+                mime,
+                width,
+                height,
+            }
+        };
 
         Ok(encoded)
     })
@@ -295,6 +327,27 @@ mod tests {
         assert_eq!(processed.height, 2048);
         assert_eq!(processed.mime, "image/png");
         assert_eq!(processed.bytes, original_bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn respects_custom_resize_to_fit_bounds() {
+        let temp_file = NamedTempFile::new().expect("temp file");
+        let image = ImageBuffer::from_pixel(4096, 2048, Rgba([180u8, 30, 30, 255]));
+        image
+            .save_with_format(temp_file.path(), ImageFormat::Png)
+            .expect("write png to temp file");
+
+        let processed = load_for_prompt(
+            temp_file.path(),
+            PromptImageMode::ResizeToFit {
+                max_width: 6_000,
+                max_height: 6_000,
+            },
+        )
+        .expect("process image");
+
+        assert_eq!(processed.width, 4096);
+        assert_eq!(processed.height, 2048);
     }
 
     #[tokio::test(flavor = "multi_thread")]

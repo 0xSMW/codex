@@ -84,6 +84,8 @@
         "image"
       ],
       "supports_image_detail_original": true,
+      "max_prompt_image_width": 6000,
+      "max_prompt_image_height": 6000,
       "truncation_policy": {
         "mode": "tokens",
         "limit": 10000

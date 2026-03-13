@@ -111,7 +111,7 @@ impl ToolHandler for ViewImageHandler {
         let image_mode = if use_original_detail {
             PromptImageMode::Original
         } else {
-            PromptImageMode::ResizeToFit
+            turn.model_info.prompt_image_mode()
         };
         let image_detail = use_original_detail.then_some(ImageDetail::Original);
 

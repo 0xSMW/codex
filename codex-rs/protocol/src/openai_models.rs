@@ -17,8 +17,27 @@ use ts_rs::TS;
 use crate::config_types::Personality;
 use crate::config_types::ReasoningSummary;
 use crate::config_types::Verbosity;
+use codex_utils_image::PromptImageMode;
 
 const PERSONALITY_PLACEHOLDER: &str = "{{ personality }}";
+const DEFAULT_MAX_PROMPT_IMAGE_WIDTH: u32 = 2048;
+const DEFAULT_MAX_PROMPT_IMAGE_HEIGHT: u32 = 768;
+
+const fn default_max_prompt_image_width() -> u32 {
+    DEFAULT_MAX_PROMPT_IMAGE_WIDTH
+}
+
+const fn default_max_prompt_image_height() -> u32 {
+    DEFAULT_MAX_PROMPT_IMAGE_HEIGHT
+}
+
+const fn is_default_max_prompt_image_width(value: &u32) -> bool {
+    *value == DEFAULT_MAX_PROMPT_IMAGE_WIDTH
+}
+
+const fn is_default_max_prompt_image_height(value: &u32) -> bool {
+    *value == DEFAULT_MAX_PROMPT_IMAGE_HEIGHT
+}
 
 /// See https://platform.openai.com/docs/guides/reasoning?api-mode=responses#get-started-with-reasoning
 #[derive(
@@ -259,6 +278,16 @@ pub struct ModelInfo {
     pub supports_parallel_tool_calls: bool,
     #[serde(default)]
     pub supports_image_detail_original: bool,
+    #[serde(
+        default = "default_max_prompt_image_width",
+        skip_serializing_if = "is_default_max_prompt_image_width"
+    )]
+    pub max_prompt_image_width: u32,
+    #[serde(
+        default = "default_max_prompt_image_height",
+        skip_serializing_if = "is_default_max_prompt_image_height"
+    )]
+    pub max_prompt_image_height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<i64>,
     /// Token threshold for automatic compaction. When omitted, core derives it
@@ -287,6 +316,13 @@ pub struct ModelInfo {
 }
 
 impl ModelInfo {
+    pub fn prompt_image_mode(&self) -> PromptImageMode {
+        PromptImageMode::ResizeToFit {
+            max_width: self.max_prompt_image_width,
+            max_height: self.max_prompt_image_height,
+        }
+    }
+
     pub fn auto_compact_token_limit(&self) -> Option<i64> {
         let context_limit = self
             .context_window
@@ -533,6 +569,8 @@ mod tests {
             truncation_policy: TruncationPolicyConfig::bytes(10_000),
             supports_parallel_tool_calls: false,
             supports_image_detail_original: false,
+            max_prompt_image_width: default_max_prompt_image_width(),
+            max_prompt_image_height: default_max_prompt_image_height(),
             context_window: None,
             auto_compact_token_limit: None,
             effective_context_window_percent: 95,
@@ -734,6 +772,11 @@ mod tests {
 
         assert_eq!(model.availability_nux, None);
         assert!(!model.supports_image_detail_original);
+        assert_eq!(model.max_prompt_image_width, DEFAULT_MAX_PROMPT_IMAGE_WIDTH);
+        assert_eq!(
+            model.max_prompt_image_height,
+            DEFAULT_MAX_PROMPT_IMAGE_HEIGHT
+        );
         assert_eq!(model.web_search_tool_type, WebSearchToolType::Text);
         assert!(!model.supports_search_tool);
     }
@@ -752,6 +795,23 @@ mod tests {
             Some(ModelAvailabilityNux {
                 message: "Try Spark.".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn prompt_image_mode_uses_model_resize_limits() {
+        let model = ModelInfo {
+            max_prompt_image_width: 6_000,
+            max_prompt_image_height: 6_000,
+            ..test_model(None)
+        };
+
+        assert_eq!(
+            model.prompt_image_mode(),
+            PromptImageMode::ResizeToFit {
+                max_width: 6_000,
+                max_height: 6_000,
+            }
         );
     }
 }
